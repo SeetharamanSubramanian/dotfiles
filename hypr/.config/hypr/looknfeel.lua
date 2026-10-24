@@ -28,3 +28,9 @@ hl.config({
     dim_strength = 0.08,
   },
 })
+
+-- Keep unfocused windows as opaque as focused ones (Omarchy defaults to
+-- 0.96 inactive, 0.985 for browsers); dim_inactive above marks focus instead.
+o.window({ tag = "default-opacity" }, { opacity = "0.985 0.985" })
+o.window({ tag = "chromium-based-browser" }, { opacity = "1.0 1.0" })
+o.window({ tag = "firefox-based-browser" }, { opacity = "1.0 1.0" })
