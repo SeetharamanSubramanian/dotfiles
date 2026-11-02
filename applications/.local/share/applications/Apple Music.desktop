@@ -2,7 +2,7 @@
 Version=1.0
 Name=Apple Music
 Comment=Apple Music
-Exec=uwsm-app -- systemd-cat -t helium-apple-music helium-browser --app=https://music.apple.com/gb/new --user-data-dir=/home/seetha/.config/helium-apple-music --enable-logging=stderr
+Exec=helium-apple-music
 Terminal=false
 Type=Application
 Icon=apple-music

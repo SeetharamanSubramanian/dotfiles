@@ -17,7 +17,7 @@
 
 -- Open Apple Music instead of Spotify.
 hl.unbind("SUPER + SHIFT + M")
-o.bind("SUPER + SHIFT + M", "Music", "omarchy-launch-or-focus chrome-music 'uwsm-app -- systemd-cat -t helium-apple-music helium-browser --app=https://music.apple.com/gb/new --user-data-dir=/home/seetha/.config/helium-apple-music --enable-logging=stderr'")
+o.bind("SUPER + SHIFT + M", "Music", "omarchy-launch-or-focus chrome-music helium-apple-music")
 
 -- Change an existing binding by unbinding it first, then binding the key again.
 -- This example changes SUPER+SPACE from the launcher to the Omarchy root menu.
