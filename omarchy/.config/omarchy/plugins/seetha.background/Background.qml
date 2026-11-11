@@ -61,29 +61,82 @@ Item {
   // Ported onto the Omarchy 4.5 renderer; everything else here is stock.
   readonly property int rotateMinutes: 30
   property var themeBackgrounds: []
+  // The list the on-screen background was mapped against. It stays frozen
+  // through a transition, because a theme switch deletes the old theme's
+  // files and re-mapping the old path against the new list would reload them.
+  property var displayedSet: []
+  // A re-list is in flight; reveals wait for it so every screen sweeps in its
+  // own background of the new set instead of jumping to it afterwards.
+  property bool listPending: false
+  property bool relistQueued: false
   readonly property var sortedScreenNames: Quickshell.screens.map(function(s) { return s.name }).sort()
 
   function screenIndex(screen) {
     return Math.max(0, sortedScreenNames.indexOf(screen.name))
   }
 
-  function backgroundForScreen(path, index) {
-    const n = themeBackgrounds.length
-    const i = themeBackgrounds.indexOf(path)
+  function backgroundForScreen(path, index, list) {
+    list = list || themeBackgrounds
+    const n = list.length
+    const i = list.indexOf(path)
     if (!path || index === 0 || n < 2 || i < 0) return path
-    return themeBackgrounds[(i + index) % n]
+    return list[(i + index) % n]
+  }
+
+  function relistBackgrounds() {
+    listPending = true
+    if (listBackgroundsProc.running) relistQueued = true
+    else listBackgroundsProc.running = true
+  }
+
+  function finishRelist(text) {
+    themeBackgrounds = String(text || "").split("\n").filter(function(p) { return p !== "" })
+    if (relistQueued) {
+      relistQueued = false
+      Qt.callLater(function() { listBackgroundsProc.running = true })
+      return
+    }
+    listPending = false
+    if (!incomingBackground || finishingTransition) displayedSet = themeBackgrounds
+  }
+
+  function allIncomingReady() {
+    if (listPending || backgrounds.instances.length === 0) return false
+    for (var p of backgrounds.instances) {
+      if (!p.incomingReady()) return false
+    }
+    return true
+  }
+
+  function allBaseReady() {
+    for (var p of backgrounds.instances) {
+      if (!p.baseReady()) return false
+    }
+    return true
+  }
+
+  // Drop the reveal layers only once every screen's base holds its new frame,
+  // or the slower screen flashes its old background in between.
+  function maybeFinishTransition() {
+    if (!finishingTransition || !allBaseReady()) return
+    incomingBackground = ""
+    oldBackground = ""
+    preparedBackground = ""
+    finishingTransition = false
+    pruneNativeSizes()
   }
 
   onCurrentBackgroundChanged: {
     // Theme switches change the background set, so re-list on every change
     // and restart the countdown so a manual pick gets a full interval.
-    if (!listBackgroundsProc.running) listBackgroundsProc.running = true
+    relistBackgrounds()
     rotateTimer.restart()
   }
 
   onThemeBackgroundsChanged: {
     // Other screens decode a sibling of the current path, which needs its
-    // native size known before it loads.
+    // native size known before it loads. Probe the ones on screen first.
+    for (var s = 1; s < sortedScreenNames.length; s++) requestNativeSize(backgroundForScreen(currentBackground, s))
     for (var i = 0; i < themeBackgrounds.length; i++) requestNativeSize(themeBackgrounds[i])
   }
 
@@ -92,9 +145,16 @@ Item {
     // Same sources and ordering as omarchy-theme-bg-next, resolved to real
     // paths so they match what the background symlink points at.
     command: ["bash", "-c", "theme=$(cat \"$HOME/.local/state/omarchy/current/theme.name\" 2>/dev/null); find -L \"$HOME/.config/omarchy/backgrounds/$theme/\" \"$HOME/.local/state/omarchy/current/theme/backgrounds/\" -maxdepth 1 -type f \\( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.gif' -o -iname '*.bmp' -o -iname '*.webp' \\) -print0 2>/dev/null | sort -z | xargs -0 -r realpath"]
-    stdout: StdioCollector {
-      onStreamFinished: root.themeBackgrounds = String(text || "").split("\n").filter(function(p) { return p !== "" })
-    }
+    stdout: StdioCollector { id: listOut }
+    onExited: root.finishRelist(listOut.text)
+  }
+
+  // A sibling that never loads must not hold the sweep forever.
+  Timer {
+    id: revealFallbackTimer
+    interval: 1500
+    repeat: false
+    onTriggered: if (root.incomingBackground && root.revealProgress === 0) root.startReveal(null)
   }
 
   Process {
@@ -197,6 +257,7 @@ Item {
     oldBackground = fromPath || displayedBackground
     incomingBackground = path
     revealProgress = 0
+    revealFallbackTimer.restart()
   }
 
   function setPendingTheme(colorsB64, shellB64) {
@@ -229,9 +290,11 @@ Item {
 
   function startReveal(panel) {
     if (!incomingBackground) return
-    panel.maskReady = true
+    // Screens sweep together, so every mask opens at once.
+    for (var p of backgrounds.instances) p.maskReady = true
     if (revealStartedVersion === backgroundVersion) return
     revealStartedVersion = backgroundVersion
+    revealFallbackTimer.stop()
     applyPendingTheme()
     revealAnimation.restart()
   }
@@ -263,7 +326,7 @@ Item {
   function pruneNativeSizes() {
     var kept = {}
     var paths = [displayedBackground, incomingBackground, oldBackground, preparedBackground]
-    paths = paths.concat(themeBackgrounds)
+    paths = paths.concat(themeBackgrounds, displayedSet)
     for (var i = 0; i < paths.length; i++) {
       if (paths[i] && nativeSizes[paths[i]] !== undefined) kept[paths[i]] = nativeSizes[paths[i]]
     }
@@ -391,7 +454,10 @@ Item {
         // stays until OWE takes the background.
         root.displayedBackground = root.currentBackground && !root.isVideo(root.currentBackground)
           ? root.currentBackground : root.incomingBackground
+        if (!root.listPending) root.displayedSet = root.themeBackgrounds
         root.finishingTransition = true
+        // A base whose path did not change is already ready and fires nothing.
+        Qt.callLater(root.maybeFinishTransition)
       }
       root.revealProgress = 1
     }
@@ -424,8 +490,16 @@ Item {
 
       property bool maskReady: false
       readonly property int screenIndex: root.screenIndex(modelData)
-      readonly property string basePath: root.backgroundForScreen(root.displayedBackground, screenIndex)
-      readonly property string oldPath: root.backgroundForScreen(root.oldBackground, screenIndex)
+      readonly property string basePath: root.backgroundForScreen(root.displayedBackground, screenIndex, root.displayedSet)
+      // The primary screen keeps stock behaviour, snapshot paths included.
+      // Others sweep in their sibling of the final path once the list is fresh.
+      readonly property string incomingPath: screenIndex === 0
+        ? (root.incomingBackground || root.preparedBackground)
+        : (root.incomingBackground && !root.listPending ? root.backgroundForScreen(root.currentBackground, screenIndex) : "")
+      // Functions, not bindings: they run from status handlers, where a
+      // binding on that same status may not have re-evaluated yet.
+      function incomingReady() { return incomingFrame.status === Image.Ready }
+      function baseReady() { return base.ready && !!base.current && String(base.current.source) === String(base.imageUrl) }
       property int readyFrames: 0
       readonly property bool backgroundReady: base.ready && readyFrames >= 2
 
@@ -457,10 +531,10 @@ Item {
 
       function maybeStartReveal() {
         if (!root.incomingBackground || root.revealProgress !== 0 || maskReady) return
-        if (incomingFrame.status !== Image.Ready) return
+        if (!root.allIncomingReady()) return
         Qt.callLater(function() {
           if (!root.incomingBackground || root.revealProgress !== 0 || maskReady) return
-          if (incomingFrame.status !== Image.Ready) return
+          if (!root.allIncomingReady()) return
           root.startReveal(panel)
         })
       }
@@ -483,21 +557,17 @@ Item {
         onFailedChanged: if (failed) root.recoverBackground(root.displayedBackground)
         onReadyChanged: {
           panel.readyFrames = 0
-          if (ready && root.finishingTransition) {
-            root.incomingBackground = ""
-            root.oldBackground = ""
-            root.preparedBackground = ""
-            root.finishingTransition = false
-            root.pruneNativeSizes()
-          }
+          if (ready) root.maybeFinishTransition()
         }
       }
 
       Image {
         id: oldFrame
         anchors.fill: parent
-        readonly property size decode: panel.decodeSize(panel.oldPath)
-        source: decode.width > 0 ? root.imageUrl(panel.oldPath) : ""
+        // Off the primary screen the base still holds its old frame, so it
+        // shows through instead; the old snapshot is the primary's image.
+        readonly property size decode: panel.screenIndex === 0 ? panel.decodeSize(root.oldBackground) : Qt.size(0, 0)
+        source: decode.width > 0 ? root.imageUrl(root.oldBackground) : ""
         sourceSize.width: decode.width
         sourceSize.height: decode.height
         fillMode: Image.PreserveAspectCrop
@@ -505,7 +575,7 @@ Item {
         cache: false
         smooth: true
         mipmap: true
-        visible: root.oldBackground !== "" && root.revealProgress < 1
+        visible: panel.screenIndex === 0 && root.oldBackground !== "" && root.revealProgress < 1
         onStatusChanged: panel.maybeStartReveal()
       }
 
@@ -527,7 +597,7 @@ Item {
           anchors.fill: parent
           // The same URL and size as a prepared frame keeps its decoded
           // image, so a transition to it can reveal at once.
-          readonly property string framePath: root.backgroundForScreen(root.incomingBackground || root.preparedBackground, panel.screenIndex)
+          readonly property string framePath: panel.incomingPath
           readonly property size decode: panel.decodeSize(framePath)
           source: decode.width > 0 ? root.imageUrl(framePath) : ""
           sourceSize.width: decode.width
@@ -573,6 +643,9 @@ Item {
         target: root
         function onIncomingBackgroundChanged() {
           panel.maskReady = false
+          panel.maybeStartReveal()
+        }
+        function onListPendingChanged() {
           panel.maybeStartReveal()
         }
       }
