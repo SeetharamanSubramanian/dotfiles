@@ -1,0 +1,28 @@
+#!/bin/bash
+# Re-enable the seetha.background plugin if the shell dropped it from shell.json.
+#
+# The Omarchy shell has been seen rewriting ~/.config/omarchy/shell.json a few
+# seconds after login with `plugins: []`, silently swapping the rotating
+# per-monitor background back to the stock omarchy.background. post-boot fires
+# ~2s after Hyprland starts, which can be before that rewrite, so check after
+# the shell has settled and once more a minute later.
+
+(
+  for delay in 20 60; do
+    sleep "$delay"
+
+    plugins=$(omarchy-shell shell listPlugins 2>/dev/null) || continue
+    ours=$(jq -r '.[] | select(.id == "seetha.background") | .enabled' <<<"$plugins")
+    stock=$(jq -r '.[] | select(.id == "omarchy.background") | .enabled' <<<"$plugins")
+
+    [[ $ours == "" ]] && exit 0 # plugin removed on purpose; nothing to guard
+    [[ $ours == "true" && $stock != "true" ]] && continue
+
+    omarchy plugin enable seetha.background >/dev/null 2>&1
+    omarchy plugin disable omarchy.background >/dev/null 2>&1
+    logger -t seetha-background-guard "re-enabled seetha.background (was ours=$ours stock=$stock)"
+    notify-send -a "Background" "Background rotation re-enabled" \
+      "shell.json had dropped seetha.background; switched it back on." 2>/dev/null
+  done
+) >/dev/null 2>&1 &
+disown
