@@ -17,7 +17,11 @@
 
 -- Open Apple Music instead of Spotify.
 hl.unbind("SUPER + SHIFT + M")
-o.bind("SUPER + SHIFT + M", "Music", "omarchy-launch-or-focus chrome-music helium-apple-music")
+o.bind("SUPER + SHIFT + M", "Music", "omarchy-launch-or-focus chrome-music -- chrome-app apple-music https://music.apple.com/gb/new")
+
+-- Open WhatsApp in its own Chromium profile instead of the default browser.
+hl.unbind("SUPER + SHIFT + ALT + G")
+o.bind("SUPER + SHIFT + ALT + G", "WhatsApp", "omarchy-launch-or-focus chrome-web.whatsapp.com -- chrome-app --chromium whatsapp https://web.whatsapp.com/")
 
 -- Change an existing binding by unbinding it first, then binding the key again.
 -- This example changes SUPER+SPACE from the launcher to the Omarchy root menu.

@@ -1,0 +1,77 @@
+#!/bin/bash
+
+# Launch a web app in vanilla Google Chrome (or Chromium), in a profile of its
+# own.
+#
+# Usage: chrome-app [--chromium] <name> <url>
+#
+# Each app gets ~/.config/chrome-apps/<name> (or chromium-apps/<name>), so a
+# hang or crash in one can't take down another, the main Helium browser, or a
+# personal Chrome profile. Chrome ships Widevine itself, so DRM playback (Apple
+# Music) works without copying it in.
+#
+# Use --chromium for WhatsApp. Omarchy force-installs its whatsapp-slim
+# extension into every Chrome profile by machine policy
+# (/etc/opt/chrome/policies/managed/omarchy-extensions.json), which can't be
+# turned off per profile. Under 1100px it collapses the chat list to an avatar
+# rail, which a half-width tiled window always is. Chromium gets the extension
+# only through --load-extension in chromium-flags.conf, which is filtered out
+# below.
+#
+# The window class stays chrome-<host>__<path>-Default in both browsers, which
+# is what the desktop entries' StartupWMClass and `omarchy-launch-or-focus`
+# match on. Output goes to the journal: journalctl --user -t chrome-<name>
+
+set -u
+
+browser=/opt/google/chrome/google-chrome
+flags_name=chrome-flags.conf
+profiles="$HOME/.config/chrome-apps"
+
+if [[ ${1:-} == "--chromium" ]]; then
+  browser=/usr/lib/chromium/chromium
+  flags_name=chromium-flags.conf
+  profiles="$HOME/.config/chromium-apps"
+  shift
+fi
+
+if (($# < 2)); then
+  echo "usage: chrome-app [--chromium] <name> <url>" >&2
+  exit 1
+fi
+
+name=$1
+url=$2
+
+if [[ ! $name =~ ^[a-z0-9-]+$ ]]; then
+  echo "chrome-app: name must be lowercase letters, digits and dashes" >&2
+  exit 1
+fi
+
+# Take Omarchy's flags (Wayland, password store, its extensions) from the file
+# the browser's own wrapper reads, so changes Omarchy makes there still apply,
+# but leave out the whatsapp-slim extension. The browser binary is started
+# directly so the wrapper doesn't add the unfiltered flags back.
+flags=()
+flags_file="${XDG_CONFIG_HOME:-$HOME/.config}/$flags_name"
+if [[ -f $flags_file ]]; then
+  while IFS= read -r flag || [[ -n $flag ]]; do
+    [[ -z $flag || $flag == \#* ]] && continue
+    if [[ $flag == --load-extension=* ]]; then
+      kept=()
+      IFS=, read -ra extensions <<<"${flag#--load-extension=}"
+      for extension in "${extensions[@]}"; do
+        [[ $extension == */whatsapp-slim ]] || kept+=("$extension")
+      done
+      ((${#kept[@]} > 0)) || continue
+      flag="--load-extension=$(IFS=,; echo "${kept[*]}")"
+    fi
+    flags+=("$flag")
+  done <"$flags_file"
+fi
+
+exec uwsm-app -- systemd-cat -t "chrome-$name" "$browser" \
+  "${flags[@]}" \
+  --app="$url" \
+  --user-data-dir="$profiles/$name" \
+  --enable-logging=stderr
